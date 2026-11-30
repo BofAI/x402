@@ -3,6 +3,7 @@ import { decodePaymentResponseHeader } from "@x402/core/http";
 import type { PaymentRequirements, SettleResponse } from "@x402/core/types";
 import type { ClientTronSigner } from "../../signer";
 import { normalizeAddressForSigning } from "../../utils";
+import { isUint256 } from "../../shared/validation";
 import { batchSettlementABI } from "../../shared/batch-settlement/abi";
 import {
   getBatchSettlementAddress,
@@ -12,6 +13,7 @@ import { computeChannelId } from "../../shared/batch-settlement/utils";
 import type {
   BatchSettlementPaymentRequirementsExtra,
   BatchSettlementPaymentResponseExtra,
+  BatchSettlementVoucherFields,
   ChannelConfig,
 } from "../types";
 import { toBigInt } from "../facilitator/utils";
@@ -33,6 +35,8 @@ function readResponseChannelState(
 ): ResponseChannelState | undefined {
   const channelState = extra.channelState;
   if (typeof channelState !== "object" || channelState === null) return undefined;
+  const { channelId } = channelState as Partial<ResponseChannelState>;
+  if (typeof channelId !== "string" || !/^0x[0-9a-f]{64}$/i.test(channelId)) return undefined;
   return channelState as ResponseChannelState;
 }
 
@@ -86,25 +90,40 @@ export function buildChannelConfig(
  *
  * @param storage - Client channel storage.
  * @param settle - The parsed settle response.
+ * @param voucher - The voucher sent with the payment when available.
  */
 export async function processSettleResponse(
   storage: ClientChannelStorage,
   settle: SettleResponse,
+  voucher?: BatchSettlementVoucherFields,
 ): Promise<void> {
-  const extra = settle.extra ?? {};
-  const channelState = readResponseChannelState(extra);
+  if (settle.success !== true) return;
+  const channelState = readResponseChannelState(settle.extra ?? {});
   if (!channelState) return;
 
   const key = channelState.channelId.toLowerCase();
+  if (voucher && key !== voucher.channelId.toLowerCase()) return;
   const prev = await storage.get(key);
-  const next: BatchSettlementClientContext = { ...(prev ?? {}) };
+  if (!prev || !isUint256(prev.authorizedCumulativeAmount)) return;
 
-  if (channelState.chargedCumulativeAmount !== undefined) {
-    next.chargedCumulativeAmount = String(channelState.chargedCumulativeAmount);
+  const { chargedCumulativeAmount, balance, totalClaimed } = channelState;
+  const next = { ...prev };
+  if (chargedCumulativeAmount !== undefined) {
+    const ceiling = voucher?.maxClaimableAmount ?? prev.authorizedCumulativeAmount;
+    const previousCharged = prev.chargedCumulativeAmount ?? "0";
+    if (
+      !isUint256(chargedCumulativeAmount) ||
+      !isUint256(ceiling) ||
+      !isUint256(previousCharged) ||
+      BigInt(chargedCumulativeAmount) > BigInt(ceiling) ||
+      BigInt(chargedCumulativeAmount) > BigInt(prev.authorizedCumulativeAmount) ||
+      BigInt(chargedCumulativeAmount) < BigInt(previousCharged)
+    )
+      return;
+    next.chargedCumulativeAmount = BigInt(chargedCumulativeAmount).toString();
   }
-  if (channelState.balance !== undefined) next.balance = String(channelState.balance);
-  if (channelState.totalClaimed !== undefined)
-    next.totalClaimed = String(channelState.totalClaimed);
+  if (isUint256(balance)) next.balance = BigInt(balance).toString();
+  if (isUint256(totalClaimed)) next.totalClaimed = BigInt(totalClaimed).toString();
 
   await storage.set(key, next);
 }
@@ -122,26 +141,25 @@ export async function updateChannelAfterRefund(
   settleExtra: Record<string, unknown>,
 ): Promise<void> {
   const channelState = readResponseChannelState(settleExtra);
-  if (!channelState) {
-    await storage.delete(channelKey);
+  if (
+    !channelState ||
+    channelState.channelId.toLowerCase() !== channelKey ||
+    !isUint256(channelState.balance)
+  )
     return;
-  }
 
-  const balanceAfter =
-    channelState.balance !== undefined ? BigInt(String(channelState.balance)) : undefined;
-  if (balanceAfter === undefined || balanceAfter <= 0n) {
+  const balanceAfter = BigInt(channelState.balance);
+  if (balanceAfter === 0n) {
     await storage.delete(channelKey);
     return;
   }
 
   const prev = await storage.get(channelKey);
-  const next: BatchSettlementClientContext = { ...(prev ?? {}) };
-  next.balance = balanceAfter.toString();
-  if (channelState.chargedCumulativeAmount !== undefined) {
-    next.chargedCumulativeAmount = String(channelState.chargedCumulativeAmount);
+  if (!prev) return;
+  const next = { ...prev, balance: balanceAfter.toString() };
+  if (isUint256(channelState.totalClaimed)) {
+    next.totalClaimed = BigInt(channelState.totalClaimed).toString();
   }
-  if (channelState.totalClaimed !== undefined)
-    next.totalClaimed = String(channelState.totalClaimed);
   await storage.set(channelKey, next);
 }
 
@@ -159,6 +177,31 @@ export async function processPaymentResponse(
   if (!raw) return;
   const settle = decodePaymentResponseHeader(raw);
   await processSettleResponse(storage, settle);
+}
+
+/**
+ * Re-reads legacy records whose cumulative value lacks a local authorization bound.
+ *
+ * @param deps - Client signer and storage.
+ * @param requirements - Payment requirements for the channel.
+ * @param channelId - Locally computed channel identifier.
+ * @returns Bounded channel state for signing a new voucher.
+ */
+export async function getAuthorizedChannel(
+  deps: BatchSettlementClientDeps,
+  requirements: PaymentRequirements,
+  channelId: string,
+): Promise<BatchSettlementClientContext> {
+  const stored = await deps.storage.get(channelId.toLowerCase());
+  const charged = stored?.chargedCumulativeAmount ?? "0";
+  if (
+    stored &&
+    isUint256(stored.authorizedCumulativeAmount) &&
+    isUint256(charged) &&
+    BigInt(charged) <= BigInt(stored.authorizedCumulativeAmount)
+  )
+    return stored;
+  return recoverChannel(deps, requirements);
 }
 
 /**
@@ -182,6 +225,7 @@ export async function recoverChannel(
 
   const ctx: BatchSettlementClientContext = {
     chargedCumulativeAmount: chTotalClaimed.toString(),
+    authorizedCumulativeAmount: chTotalClaimed.toString(),
     balance: chBalance.toString(),
     totalClaimed: chTotalClaimed.toString(),
   };

@@ -1,6 +1,10 @@
 import type { PaymentResponseContext } from "@x402/core/client";
 import type { SchemeClientHooks } from "@x402/core/types";
-import { isBatchSettlementRefundPayload } from "../types";
+import {
+  isBatchSettlementDepositPayload,
+  isBatchSettlementRefundPayload,
+  isBatchSettlementVoucherPayload,
+} from "../types";
 import type { BatchSettlementClientDeps } from "./channel";
 import { processSettleResponse, updateChannelAfterRefund } from "./channel";
 import { processCorrectivePaymentRequired } from "./recovery";
@@ -31,20 +35,27 @@ export async function handleBatchSettlementPaymentResponse(
   ctx: PaymentResponseContext,
 ): Promise<void | { recovered: true }> {
   if (ctx.settleResponse) {
-    if (isBatchSettlementRefundPayload(ctx.paymentPayload.payload)) {
+    if (
+      ctx.settleResponse.success !== true ||
+      ctx.settleResponse.network !== ctx.requirements.network
+    )
+      return;
+    const payload = ctx.paymentPayload.payload;
+    if (isBatchSettlementRefundPayload(payload)) {
       const extra = ctx.settleResponse.extra ?? {};
-      const channelState = extra.channelState;
-      const channelId =
-        typeof channelState === "object" && channelState !== null && "channelId" in channelState
-          ? (channelState as { channelId?: unknown }).channelId
-          : undefined;
-      if (typeof channelId === "string" && channelId) {
-        await updateChannelAfterRefund(deps.storage, channelId.toLowerCase(), extra);
+      if (extra.channelState !== undefined) {
+        await updateChannelAfterRefund(
+          deps.storage,
+          payload.voucher.channelId.toLowerCase(),
+          extra,
+        );
       }
       return;
     }
 
-    await processSettleResponse(deps.storage, ctx.settleResponse);
+    if (isBatchSettlementDepositPayload(payload) || isBatchSettlementVoucherPayload(payload)) {
+      await processSettleResponse(deps.storage, ctx.settleResponse, payload.voucher);
+    }
     return;
   }
 

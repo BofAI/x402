@@ -108,6 +108,7 @@ export async function recoverFromSignature(
 
   const ctx: BatchSettlementClientContext = {
     chargedCumulativeAmount: charged.toString(),
+    authorizedCumulativeAmount: signed.toString(),
     signedMaxClaimable: signed.toString(),
     signature: sig,
     balance: chBalance.toString(),
@@ -141,6 +142,7 @@ export async function recoverFromOnChainState(
 
   const ctx: BatchSettlementClientContext = {
     chargedCumulativeAmount: chTotalClaimed.toString(),
+    authorizedCumulativeAmount: chTotalClaimed.toString(),
     balance: chBalance.toString(),
     totalClaimed: chTotalClaimed.toString(),
   };

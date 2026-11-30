@@ -33,7 +33,7 @@ import {
   type BatchSettlementClientDeps,
   buildChannelConfig,
   processSettleResponse,
-  recoverChannel,
+  getAuthorizedChannel,
 } from "./channel";
 import { createBatchSettlementClientHooks } from "./hooks";
 import { processCorrectivePaymentRequired } from "./recovery";
@@ -126,11 +126,7 @@ export class BatchSettlementTronScheme implements SchemeNetworkClient {
     const channelId = computeChannelId(config, paymentRequirements.network);
     const key = channelId.toLowerCase();
 
-    let batchedCtx = await this.storage.get(key);
-    if (batchedCtx === undefined) {
-      batchedCtx = await recoverChannel(deps, paymentRequirements);
-    }
-    batchedCtx = batchedCtx ?? {};
+    const batchedCtx = await getAuthorizedChannel(deps, paymentRequirements, channelId);
 
     const needsInitialDeposit = !batchedCtx.balance || batchedCtx.balance === "0";
     const baseCumulative = BigInt(batchedCtx.chargedCumulativeAmount ?? "0");
@@ -140,71 +136,44 @@ export class BatchSettlementTronScheme implements SchemeNetworkClient {
     const currentBalance = BigInt(batchedCtx.balance ?? "0");
     const needsTopUp = !needsInitialDeposit && BigInt(maxClaimableAmount) > currentBalance;
 
-    if (needsInitialDeposit || needsTopUp) {
-      const computedDeposit = depositAmountForRequest(this.depositPolicy, requestAmount);
-      const minimumDepositAmount = BigInt(maxClaimableAmount) - currentBalance;
-      const depositAmount = await this.resolveDepositAmount({
-        paymentRequirements,
-        channelConfig: config,
-        channelId,
-        clientContext: batchedCtx,
-        requestAmount: requestAmount.toString(),
-        maxClaimableAmount,
-        currentBalance: currentBalance.toString(),
-        minimumDepositAmount: minimumDepositAmount.toString(),
-        depositAmount: computedDeposit,
-      });
-      if (depositAmount === false) {
-        return this.createVoucherPayload(
-          x402Version,
-          channelId,
-          maxClaimableAmount,
-          paymentRequirements.network,
-          config,
-        );
-      }
+    const depositAmount =
+      needsInitialDeposit || needsTopUp
+        ? await this.resolveDepositAmount({
+            paymentRequirements,
+            channelConfig: config,
+            channelId,
+            clientContext: batchedCtx,
+            requestAmount: requestAmount.toString(),
+            maxClaimableAmount,
+            currentBalance: currentBalance.toString(),
+            minimumDepositAmount: (BigInt(maxClaimableAmount) - currentBalance).toString(),
+            depositAmount: depositAmountForRequest(this.depositPolicy, requestAmount),
+          })
+        : false;
 
-      assertTronSpendCap(BigInt(depositAmount), context?.maxAmountPerPayment);
+    const payment =
+      depositAmount === false
+        ? await this.createVoucherPayload(
+            x402Version,
+            channelId,
+            maxClaimableAmount,
+            paymentRequirements.network,
+            config,
+          )
+        : await this.createDepositPayload(
+            x402Version,
+            paymentRequirements,
+            config,
+            depositAmount,
+            maxClaimableAmount,
+            context,
+          );
 
-      const assetTransferMethod =
-        (paymentRequirements.extra?.assetTransferMethod as BatchSettlementAssetTransferMethod) ??
-        "eip3009";
-
-      if (assetTransferMethod === "permit2") {
-        return createBatchSettlementPermit2DepositPayload(
-          this.signer,
-          x402Version,
-          paymentRequirements,
-          config,
-          depositAmount,
-          maxClaimableAmount,
-          this.voucherSigner,
-          context,
-        );
-      }
-
-      if (assetTransferMethod !== "eip3009") {
-        throw new Error(`unsupported batch-settlement assetTransferMethod: ${assetTransferMethod}`);
-      }
-
-      return createBatchSettlementEIP3009DepositPayload(
-        this.signer,
-        x402Version,
-        paymentRequirements,
-        config,
-        depositAmount,
-        maxClaimableAmount,
-        this.voucherSigner,
-      );
+    const latest = await this.storage.get(key);
+    if (latest && BigInt(maxClaimableAmount) > BigInt(latest.authorizedCumulativeAmount ?? "0")) {
+      await this.storage.set(key, { ...latest, authorizedCumulativeAmount: maxClaimableAmount });
     }
-
-    return this.createVoucherPayload(
-      x402Version,
-      channelId,
-      maxClaimableAmount,
-      paymentRequirements.network,
-      config,
-    );
+    return payment;
   }
 
   /**
@@ -246,6 +215,56 @@ export class BatchSettlementTronScheme implements SchemeNetworkClient {
    */
   buildChannelConfig(paymentRequirements: PaymentRequirements): ChannelConfig {
     return buildChannelConfig(this.deps(), paymentRequirements);
+  }
+
+  /**
+   * Signs the deposit and the voucher for the requested transfer method.
+   *
+   * @param x402Version - Protocol version.
+   * @param paymentRequirements - Terms for the deposit.
+   * @param config - Immutable channel configuration.
+   * @param depositAmount - Deposit amount in base units.
+   * @param maxClaimableAmount - Authorized cumulative ceiling.
+   * @param context - Payment extensions and resolved spend cap.
+   * @returns The deposit payload.
+   */
+  private async createDepositPayload(
+    x402Version: number,
+    paymentRequirements: PaymentRequirements,
+    config: ChannelConfig,
+    depositAmount: string,
+    maxClaimableAmount: string,
+    context?: PaymentPayloadContext,
+  ): Promise<PaymentPayloadResult> {
+    assertTronSpendCap(BigInt(depositAmount), context?.maxAmountPerPayment);
+    const assetTransferMethod =
+      (paymentRequirements.extra?.assetTransferMethod as BatchSettlementAssetTransferMethod) ??
+      "eip3009";
+
+    if (assetTransferMethod === "permit2") {
+      return createBatchSettlementPermit2DepositPayload(
+        this.signer,
+        x402Version,
+        paymentRequirements,
+        config,
+        depositAmount,
+        maxClaimableAmount,
+        this.voucherSigner,
+        context,
+      );
+    }
+    if (assetTransferMethod !== "eip3009") {
+      throw new Error(`unsupported batch-settlement assetTransferMethod: ${assetTransferMethod}`);
+    }
+    return createBatchSettlementEIP3009DepositPayload(
+      this.signer,
+      x402Version,
+      paymentRequirements,
+      config,
+      depositAmount,
+      maxClaimableAmount,
+      this.voucherSigner,
+    );
   }
 
   /**

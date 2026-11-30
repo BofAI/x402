@@ -4,6 +4,8 @@
 export interface BatchSettlementClientContext {
   /** Current cumulative amount charged by the server for this channel */
   chargedCumulativeAmount?: string;
+  /** Highest cumulative amount backed by a local voucher or confirmed on-chain state. */
+  authorizedCumulativeAmount?: string;
   /** Current onchain channel balance */
   balance?: string;
   /** Total claimed onchain */

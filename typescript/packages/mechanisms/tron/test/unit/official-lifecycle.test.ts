@@ -24,6 +24,7 @@ import {
   ErrChannelBusy,
   ErrCumulativeAmountMismatch,
   ErrInvalidVoucherSignature,
+  ErrRefundAuthorizationRequired,
 } from "../../src/batch-settlement/errors";
 
 const NETWORK = "tron:3448148188";
@@ -41,7 +42,10 @@ const signer: ClientTronSigner = {
 
 afterEach(() => vi.restoreAllMocks());
 
-async function batch(status: "success" | "pending" = "success") {
+async function batch(
+  status: "success" | "pending" = "success",
+  receiverAuthorizerSigner?: ClientTronSigner,
+) {
   let balance = 0n;
   const base = await createFacilitatorTronSigner(
     {
@@ -67,7 +71,7 @@ async function batch(status: "success" | "pending" = "success") {
     waitForTransactionReceipt: vi.fn(async () => ({ status })),
   };
   const facilitator = new x402Facilitator().register(NETWORK, new BatchFacilitator(chain, signer));
-  const serverScheme = new BatchServer(ADDRESS);
+  const serverScheme = new BatchServer(ADDRESS, { receiverAuthorizerSigner });
   const server = new x402ResourceServer({
     getSupported: async () => ({
       ...facilitator.getSupported(),
@@ -155,6 +159,61 @@ describe("batch lifecycle dispatched by official Core", () => {
     expect(await serverStorage.get(f.channelId)).toMatchObject({
       chargedCumulativeAmount: "200000",
       pendingRequest: undefined,
+    });
+  });
+
+  it("does not reconcile channel balance from an unsuccessful settlement", async () => {
+    const f = await batch();
+    const before = await f.clientStorage.get(f.channelId);
+
+    await f.client.handlePaymentResponse({
+      paymentPayload: f.payment,
+      requirements: f.requirements,
+      settleResponse: {
+        success: false,
+        network: NETWORK,
+        transaction: "",
+        extra: { channelState: { channelId: f.channelId, balance: "500000" } },
+      },
+    });
+
+    expect(await f.clientStorage.get(f.channelId)).toEqual(before);
+  });
+
+  it("reconciles a settlement only within the local voucher authorization", async () => {
+    const f = await batch();
+    const voucher = (f.payment.payload as BatchSettlementDepositPayload).voucher;
+    const before = await f.clientStorage.get(f.channelId);
+    const settle = (chargedCumulativeAmount: string) =>
+      f.clientScheme.processSettleResponse({
+        success: true,
+        network: NETWORK,
+        transaction: TX,
+        extra: { channelState: { channelId: f.channelId, chargedCumulativeAmount } },
+      });
+
+    await settle((BigInt(voucher.maxClaimableAmount) + 1n).toString());
+    expect(await f.clientStorage.get(f.channelId)).toEqual(before);
+    await settle(voucher.maxClaimableAmount);
+    expect(await f.clientStorage.get(f.channelId)).toMatchObject({
+      chargedCumulativeAmount: voucher.maxClaimableAmount,
+    });
+  });
+
+  it("recovers an old cached channel from the chain before signing a new voucher", async () => {
+    const f = await batch();
+    await f.clientStorage.set(f.channelId, {
+      balance: "500000",
+      chargedCumulativeAmount: "100000",
+    });
+    const payment = await f.client.createPaymentPayload({
+      x402Version: 2,
+      accepts: f.accepts,
+      resource,
+    });
+    expect(payment.payload).toMatchObject({
+      type: "deposit",
+      voucher: { maxClaimableAmount: f.requirements.amount },
     });
   });
 
@@ -308,7 +367,7 @@ describe("batch lifecycle dispatched by official Core", () => {
   });
 
   it("enriches and settles a cooperative refund without charging for the refund request", async () => {
-    const f = await batch();
+    const f = await batch("success", signer);
     expect(await f.server.verifyPayment(f.payment, f.requirements)).toMatchObject({
       isValid: true,
     });
@@ -338,6 +397,28 @@ describe("batch lifecycle dispatched by official Core", () => {
       },
     });
     expect(await f.serverScheme.getStorage().get(f.channelId)).toBeUndefined();
+  });
+
+  it("requires receiver authorization before submitting a cooperative refund", async () => {
+    const f = await batch();
+    expect(await f.server.verifyPayment(f.payment, f.requirements)).toMatchObject({
+      isValid: true,
+    });
+    expect(await f.server.settlePayment(f.payment, f.requirements)).toMatchObject({
+      success: true,
+    });
+    const deposit = f.payment.payload as BatchSettlementDepositPayload;
+    const refund = {
+      ...f.payment,
+      payload: { type: "refund", channelConfig: deposit.channelConfig, voucher: deposit.voucher },
+    };
+    expect(await f.server.verifyPayment(refund, f.requirements)).toMatchObject({ isValid: true });
+    expect(await f.server.settlePayment(refund, f.requirements)).toMatchObject({
+      success: false,
+      errorReason: ErrRefundAuthorizationRequired,
+      transaction: "",
+    });
+    expect(f.chain.writeContract).toHaveBeenCalledOnce();
   });
 
   it("pending deposit retains its txID and does not book a successful charge", async () => {

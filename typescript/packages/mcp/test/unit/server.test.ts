@@ -1179,6 +1179,31 @@ describe("createPaymentWrapper", () => {
   });
 
   describe("settlement failures", () => {
+    it("returns a payment error when after-handler settlement reports failure", async () => {
+      mockResourceServer.settlePayment.mockResolvedValueOnce({
+        success: false,
+        transaction: "",
+        network: mockPaymentRequirements.network,
+        errorReason: "settlement_pending",
+      });
+      const paid = createPaymentWrapper(
+        mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+        { accepts: [mockPaymentRequirements] },
+      );
+      const handler = vi.fn().mockResolvedValue({
+        content: [{ type: "text", text: "paid result" }],
+      });
+
+      const result = await paid(handler)(
+        { test: "arg" },
+        { _meta: { "x402/payment": mockPaymentPayload } },
+      );
+
+      expect(handler).toHaveBeenCalledOnce();
+      expect(result.isError).toBe(true);
+      expect(result.content).not.toContainEqual({ type: "text", text: "paid result" });
+    });
+
     it("should return 402 error when settlement fails", async () => {
       mockResourceServer.settlePayment.mockRejectedValueOnce(new Error("Settlement failed"));
 

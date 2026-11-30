@@ -215,13 +215,7 @@ export class BatchSettlementTronScheme implements SchemeNetworkFacilitator {
       );
     }
     if (isBatchSettlementEnrichedRefundPayload(rawPayload)) {
-      return executeRefundWithSignature(
-        this.signer,
-        rawPayload,
-        requirements,
-        this.authorizerSigner,
-        pending,
-      );
+      return executeRefundWithSignature(this.signer, rawPayload, requirements, pending);
     }
     if (isBatchSettlementSettlePayload(rawPayload)) {
       return executeSettle(this.signer, rawPayload, requirements, pending);

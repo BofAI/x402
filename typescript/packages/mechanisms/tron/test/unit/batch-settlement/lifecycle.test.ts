@@ -100,6 +100,7 @@ describe("batch-settlement client lifecycle (TRON, offline)", () => {
     await storage.set(channelId.toLowerCase(), {
       balance: "500000",
       chargedCumulativeAmount: "100000",
+      authorizedCumulativeAmount: "100000",
       totalClaimed: "0",
     });
 
@@ -129,6 +130,7 @@ describe("batch-settlement client lifecycle (TRON, offline)", () => {
     await storage.set(channelId.toLowerCase(), {
       balance: "150000",
       chargedCumulativeAmount: "100000",
+      authorizedCumulativeAmount: "100000",
       totalClaimed: "0",
     });
 
@@ -153,12 +155,22 @@ describe("batch-settlement client lifecycle (TRON, offline)", () => {
     expect(first.type).toBe("deposit");
     const channelId = first.voucher.channelId;
 
-    // Simulate the server crediting the channel after the deposit settled.
-    await storage.set(channelId.toLowerCase(), {
-      balance: "500000",
-      chargedCumulativeAmount: "100000",
-      totalClaimed: "0",
-    });
+    const reconcile = (chargedCumulativeAmount: string) =>
+      scheme.processSettleResponse({
+        success: true,
+        network: NETWORK,
+        transaction: "",
+        extra: {
+          channelState: {
+            channelId,
+            balance: "500000",
+            chargedCumulativeAmount,
+            totalClaimed: "0",
+          },
+        },
+      });
+
+    await reconcile(first.voucher.maxClaimableAmount);
 
     // Second and third charges → gasless vouchers, ceiling climbs 200000 → 300000.
     const second = (await scheme.createPaymentPayload(2, requirements))
@@ -166,11 +178,7 @@ describe("batch-settlement client lifecycle (TRON, offline)", () => {
     expect(second.type).toBe("voucher");
     expect(second.voucher.maxClaimableAmount).toBe("200000");
 
-    await storage.set(channelId.toLowerCase(), {
-      balance: "500000",
-      chargedCumulativeAmount: "200000",
-      totalClaimed: "0",
-    });
+    await reconcile(second.voucher.maxClaimableAmount);
 
     const third = (await scheme.createPaymentPayload(2, requirements))
       .payload as BatchSettlementVoucherPayload;
