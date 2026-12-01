@@ -59,9 +59,10 @@ export class BatchSettlementTronScheme implements SchemeNetworkFacilitator {
    * Creates a facilitator scheme for verifying and settling batch-settlement payments.
    *
    * @param signer - Facilitator TRON signer used for tx submission and onchain reads.
-   * @param authorizerSigner - Optional dedicated key that provides TIP-712 signatures for
-   *   `claimWithSignature` / `refundWithSignature` when the server omits them. When omitted,
-   *   no `receiverAuthorizer` is advertised and servers must supply their own signatures.
+   * @param authorizerSigner - Optional dedicated key for delegated standalone claim signatures.
+   *   Cooperative refunds require the channel's receiver authorizer to sign the refund
+   *   and any bundled claims. Without a dedicated key, no `receiverAuthorizer` is advertised
+   *   and servers also supply their own standalone claim signatures.
    * @param options - Pending settlement storage configuration.
    */
   constructor(

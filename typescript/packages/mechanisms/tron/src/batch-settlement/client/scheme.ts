@@ -4,6 +4,7 @@ import {
   SchemeClientHooks,
   PaymentRequired,
   PaymentRequirements,
+  PaymentPayload,
   PaymentPayloadResult,
   PaymentPayloadContext,
   SettleResponse,
@@ -37,7 +38,7 @@ import {
 } from "./channel";
 import { createBatchSettlementClientHooks } from "./hooks";
 import { processCorrectivePaymentRequired } from "./recovery";
-import type { ClientChannelStorage } from "./storage";
+import { type ClientChannelStorage, updateClientChannel } from "./storage";
 import { signVoucher } from "./voucher";
 import { findDefaultAsset } from "../../shared/defaultAssets";
 import { assertTronSpendCap } from "../../shared/spendControls";
@@ -169,10 +170,14 @@ export class BatchSettlementTronScheme implements SchemeNetworkClient {
             context,
           );
 
-    const latest = await this.storage.get(key);
-    if (latest && BigInt(maxClaimableAmount) > BigInt(latest.authorizedCumulativeAmount ?? "0")) {
-      await this.storage.set(key, { ...latest, authorizedCumulativeAmount: maxClaimableAmount });
-    }
+    await updateClientChannel(this.storage, key, current => {
+      if (
+        !current ||
+        BigInt(maxClaimableAmount) <= BigInt(current.authorizedCumulativeAmount ?? "0")
+      )
+        return current;
+      return { ...current, authorizedCumulativeAmount: maxClaimableAmount };
+    });
     return payment;
   }
 
@@ -191,10 +196,14 @@ export class BatchSettlementTronScheme implements SchemeNetworkClient {
    * Updates local channel state from a settle response.
    *
    * @param settle - The parsed settle response from the server.
+   * @param paymentPayload - The original payment required to reconcile the response.
    * @returns Resolves when local channel state has been updated.
    */
-  async processSettleResponse(settle: SettleResponse): Promise<void> {
-    return processSettleResponse(this.storage, settle);
+  async processSettleResponse(
+    settle: SettleResponse,
+    paymentPayload?: PaymentPayload,
+  ): Promise<void> {
+    return processSettleResponse(this.storage, settle, paymentPayload);
   }
 
   /**

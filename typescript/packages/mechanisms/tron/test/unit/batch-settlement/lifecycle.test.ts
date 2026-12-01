@@ -150,35 +150,41 @@ describe("batch-settlement client lifecycle (TRON, offline)", () => {
     const scheme = new BatchSettlementTronScheme(signer, { storage });
 
     // First charge → deposit, ceiling 100000.
-    const first = (await scheme.createPaymentPayload(2, requirements))
-      .payload as BatchSettlementDepositPayload;
+    const firstPayment = await scheme.createPaymentPayload(2, requirements);
+    const first = firstPayment.payload as BatchSettlementDepositPayload;
     expect(first.type).toBe("deposit");
     const channelId = first.voucher.channelId;
 
-    const reconcile = (chargedCumulativeAmount: string) =>
-      scheme.processSettleResponse({
-        success: true,
-        network: NETWORK,
-        transaction: "",
-        extra: {
-          channelState: {
-            channelId,
-            balance: "500000",
-            chargedCumulativeAmount,
-            totalClaimed: "0",
+    const reconcile = (
+      payment: Awaited<ReturnType<BatchSettlementTronScheme["createPaymentPayload"]>>,
+      chargedCumulativeAmount: string,
+    ) =>
+      scheme.processSettleResponse(
+        {
+          success: true,
+          network: NETWORK,
+          transaction: "",
+          extra: {
+            channelState: {
+              channelId,
+              balance: "500000",
+              chargedCumulativeAmount,
+              totalClaimed: "0",
+            },
           },
         },
-      });
+        { ...payment, accepted: requirements },
+      );
 
-    await reconcile(first.voucher.maxClaimableAmount);
+    await reconcile(firstPayment, first.voucher.maxClaimableAmount);
 
     // Second and third charges → gasless vouchers, ceiling climbs 200000 → 300000.
-    const second = (await scheme.createPaymentPayload(2, requirements))
-      .payload as BatchSettlementVoucherPayload;
+    const secondPayment = await scheme.createPaymentPayload(2, requirements);
+    const second = secondPayment.payload as BatchSettlementVoucherPayload;
     expect(second.type).toBe("voucher");
     expect(second.voucher.maxClaimableAmount).toBe("200000");
 
-    await reconcile(second.voucher.maxClaimableAmount);
+    await reconcile(secondPayment, second.voucher.maxClaimableAmount);
 
     const third = (await scheme.createPaymentPayload(2, requirements))
       .payload as BatchSettlementVoucherPayload;

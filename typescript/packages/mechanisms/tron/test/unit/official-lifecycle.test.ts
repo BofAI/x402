@@ -1,10 +1,16 @@
 import { InMemoryTronPendingSettlementStore } from "../../src/gasfree/facilitator";
-import { InMemoryClientChannelStorage } from "../../src/batch-settlement/client";
+import {
+  InMemoryClientChannelStorage,
+  processPaymentResponse,
+  type ClientChannelStorage,
+} from "../../src/batch-settlement/client";
 import { InMemoryChannelStorage } from "../../src/batch-settlement/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { x402Client } from "@x402/core/client";
 import { x402Facilitator } from "@x402/core/facilitator";
+import { encodePaymentResponseHeader } from "@x402/core/http";
 import { x402ResourceServer } from "@x402/core/server";
+import type { PaymentPayload, SettleResponse } from "@x402/core/types";
 import { TronWeb } from "tronweb";
 import { BatchSettlementTronScheme as BatchClient } from "../../src/batch-settlement/client";
 import { BatchSettlementTronScheme as BatchServer } from "../../src/batch-settlement/server";
@@ -180,25 +186,127 @@ describe("batch lifecycle dispatched by official Core", () => {
     expect(await f.clientStorage.get(f.channelId)).toEqual(before);
   });
 
-  it("reconciles a settlement only within the local voucher authorization", async () => {
-    const f = await batch();
-    const voucher = (f.payment.payload as BatchSettlementDepositPayload).voucher;
-    const before = await f.clientStorage.get(f.channelId);
-    const settle = (chargedCumulativeAmount: string) =>
-      f.clientScheme.processSettleResponse({
-        success: true,
-        network: NETWORK,
-        transaction: TX,
-        extra: { channelState: { channelId: f.channelId, chargedCumulativeAmount } },
+  it.each(["scheme", "header", "hook"] as const)(
+    "reconciles via the %s helper only with the network, channel and ceiling of the original payment",
+    async helper => {
+      const f = await batch();
+      const voucher = (f.payment.payload as BatchSettlementDepositPayload).voucher;
+      await f.clientStorage.set(f.channelId, {
+        balance: "500000",
+        authorizedCumulativeAmount: "200000",
       });
+      const before = await f.clientStorage.get(f.channelId);
+      const otherChannelId = `0x${"ab".repeat(32)}`;
+      await f.clientStorage.set(otherChannelId, before!);
+      const settle = async (
+        chargedCumulativeAmount: string,
+        overrides: { channelId?: string; network?: `tron:${string}` } = {},
+        payment: PaymentPayload | null = f.payment,
+      ) => {
+        const response: SettleResponse = {
+          success: true,
+          network: overrides.network ?? NETWORK,
+          transaction: TX,
+          extra: {
+            channelState: {
+              channelId: overrides.channelId ?? f.channelId,
+              chargedCumulativeAmount,
+            },
+          },
+        };
+        if (helper === "scheme") {
+          await f.clientScheme.processSettleResponse(response, payment ?? undefined);
+        } else if (helper === "header") {
+          await processPaymentResponse(
+            f.clientStorage,
+            () => encodePaymentResponseHeader(response),
+            payment ?? undefined,
+          );
+        } else if (payment) {
+          await f.client.handlePaymentResponse({
+            paymentPayload: payment,
+            requirements: payment.accepted,
+            settleResponse: response,
+          });
+        }
+      };
 
-    await settle((BigInt(voucher.maxClaimableAmount) + 1n).toString());
-    expect(await f.clientStorage.get(f.channelId)).toEqual(before);
-    await settle(voucher.maxClaimableAmount);
-    expect(await f.clientStorage.get(f.channelId)).toMatchObject({
-      chargedCumulativeAmount: voucher.maxClaimableAmount,
-    });
-  });
+      await settle((BigInt(voucher.maxClaimableAmount) + 1n).toString());
+      await settle(voucher.maxClaimableAmount, { network: "tron:728126428" });
+      await settle(voucher.maxClaimableAmount, { channelId: otherChannelId });
+      await settle(voucher.maxClaimableAmount, {}, null);
+      expect(await f.clientStorage.get(otherChannelId)).toEqual(before);
+      expect(await f.clientStorage.get(f.channelId)).toEqual(before);
+      await settle(voucher.maxClaimableAmount, { network: "tron:0xcd8690dc" });
+      expect(await f.clientStorage.get(f.channelId)).toMatchObject({
+        chargedCumulativeAmount: voucher.maxClaimableAmount,
+      });
+    },
+  );
+
+  it.each(["voucher", "settlement"] as const)(
+    "preserves the larger ceiling during a concurrent %s write",
+    async delayedWrite => {
+      const f = await batch();
+      const backend = f.clientStorage;
+      await backend.set(f.channelId, { balance: "500000", authorizedCumulativeAmount: "100000" });
+      let start!: () => void;
+      let release!: () => void;
+      const writeStarted = new Promise<void>(resolve => {
+        start = resolve;
+      });
+      const allowWrite = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      const storage: ClientChannelStorage = {
+        get: key => backend.get(key),
+        set: async (key, state) => {
+          const blocked =
+            delayedWrite === "voucher"
+              ? state.authorizedCumulativeAmount === "150000"
+              : state.chargedCumulativeAmount === "100000" &&
+                state.authorizedCumulativeAmount === "100000";
+          if (blocked) {
+            start();
+            await allowWrite;
+          }
+          await backend.set(key, state);
+        },
+        delete: key => backend.delete(key),
+      };
+      const scheme = new BatchClient(signer, { storage });
+      const client = new x402Client().register(NETWORK, scheme);
+      const create = (amount: string) =>
+        client.createPaymentPayload({
+          x402Version: 2,
+          accepts: [{ ...f.requirements, amount }],
+          resource,
+        });
+      const reconcile = (payment: PaymentPayload, amount: string) =>
+        scheme.processSettleResponse(
+          {
+            success: true,
+            network: NETWORK,
+            transaction: TX,
+            extra: { channelState: { channelId: f.channelId, chargedCumulativeAmount: amount } },
+          },
+          payment,
+        );
+
+      const first = delayedWrite === "voucher" ? create("150000") : reconcile(f.payment, "100000");
+      await writeStarted;
+      const larger = create("200000");
+      await new Promise<void>(resolve => setImmediate(resolve));
+      release();
+      const [, payment] = await Promise.all([first, larger]);
+      expect(await backend.get(f.channelId)).toMatchObject({
+        authorizedCumulativeAmount: "200000",
+        ...(delayedWrite === "settlement" ? { chargedCumulativeAmount: "100000" } : {}),
+      });
+      await reconcile(payment, "200000");
+      expect(await backend.get(f.channelId)).toMatchObject({ chargedCumulativeAmount: "200000" });
+    },
+  );
 
   it("recovers an old cached channel from the chain before signing a new voucher", async () => {
     const f = await batch();
