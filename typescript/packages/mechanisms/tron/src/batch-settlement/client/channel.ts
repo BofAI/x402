@@ -17,7 +17,11 @@ import type {
   BatchSettlementPaymentResponseExtra,
   ChannelConfig,
 } from "../types";
-import { isBatchSettlementDepositPayload, isBatchSettlementVoucherPayload } from "../types";
+import {
+  isBatchSettlementDepositPayload,
+  isBatchSettlementRefundPayload,
+  isBatchSettlementVoucherPayload,
+} from "../types";
 import { toBigInt } from "../facilitator/utils";
 import type { BatchSettlementClientContext, ClientChannelStorage } from "./storage";
 import { updateClientChannel } from "./storage";
@@ -110,6 +114,14 @@ export async function processSettleResponse(
   )
     return;
   const payload = paymentPayload.payload;
+  if (isBatchSettlementRefundPayload(payload)) {
+    await updateChannelAfterRefund(
+      storage,
+      payload.voucher.channelId.toLowerCase(),
+      settle.extra ?? {},
+    );
+    return;
+  }
   if (!isBatchSettlementDepositPayload(payload) && !isBatchSettlementVoucherPayload(payload))
     return;
   const { voucher } = payload;

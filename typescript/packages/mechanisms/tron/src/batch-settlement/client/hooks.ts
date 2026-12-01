@@ -1,9 +1,8 @@
 import type { PaymentResponseContext } from "@x402/core/client";
 import type { SchemeClientHooks } from "@x402/core/types";
 import { tronNetworksEqual } from "../../network";
-import { isBatchSettlementRefundPayload } from "../types";
 import type { BatchSettlementClientDeps } from "./channel";
-import { processSettleResponse, updateChannelAfterRefund } from "./channel";
+import { processSettleResponse } from "./channel";
 import { processCorrectivePaymentRequired } from "./recovery";
 
 /**
@@ -38,19 +37,6 @@ export async function handleBatchSettlementPaymentResponse(
       !tronNetworksEqual(ctx.settleResponse.network, ctx.requirements.network)
     )
       return;
-    const payload = ctx.paymentPayload.payload;
-    if (isBatchSettlementRefundPayload(payload)) {
-      const extra = ctx.settleResponse.extra ?? {};
-      if (extra.channelState !== undefined) {
-        await updateChannelAfterRefund(
-          deps.storage,
-          payload.voucher.channelId.toLowerCase(),
-          extra,
-        );
-      }
-      return;
-    }
-
     await processSettleResponse(deps.storage, ctx.settleResponse, ctx.paymentPayload);
     return;
   }

@@ -244,6 +244,39 @@ describe("batch lifecycle dispatched by official Core", () => {
     },
   );
 
+  it("reconciles a manual refund response against its original refund without adding a charge", async () => {
+    const f = await batch();
+    const { channelConfig, voucher } = f.payment.payload as BatchSettlementDepositPayload;
+    const refund: PaymentPayload = {
+      ...f.payment,
+      payload: { type: "refund", channelConfig, voucher },
+    };
+    await f.clientStorage.set(f.channelId, {
+      balance: "500000",
+      authorizedCumulativeAmount: "200000",
+      chargedCumulativeAmount: "100000",
+    });
+    await f.clientScheme.processSettleResponse(
+      {
+        success: true,
+        network: NETWORK,
+        transaction: TX,
+        extra: {
+          channelState: {
+            channelId: f.channelId,
+            balance: "300000",
+            chargedCumulativeAmount: "200000",
+          },
+        },
+      },
+      refund,
+    );
+    expect(await f.clientStorage.get(f.channelId)).toMatchObject({
+      balance: "300000",
+      chargedCumulativeAmount: "100000",
+    });
+  });
+
   it.each(["voucher", "settlement"] as const)(
     "preserves the larger ceiling during a concurrent %s write",
     async delayedWrite => {
