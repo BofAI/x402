@@ -594,15 +594,6 @@ async function settlePaymentResult(
       undefined,
       "after-handler",
     );
-    if (!settleResult.success) {
-      return createSettlementFailedResult(
-        resourceServer,
-        toolName,
-        config,
-        settleResult.errorReason || settleResult.errorMessage || "Settlement failed",
-        transportContext,
-      );
-    }
 
     if (config.hooks?.onAfterSettlement) {
       const settlementContext: SettlementContext = {
