@@ -1,17 +1,11 @@
 import type { TronPendingSettlementContext } from "../../shared/pendingSettlement";
 import { SettleResponse, PaymentRequirements } from "@x402/core/types";
 import { FacilitatorTronSigner } from "../../signer";
-import { normalizeAddressForSigning } from "../../utils";
-import type {
-  TronAuthorizerSigner,
-  BatchSettlementEnrichedRefundPayload,
-  ChannelState,
-} from "../types";
+import type { BatchSettlementEnrichedRefundPayload, ChannelState } from "../types";
 import { batchSettlementABI } from "../../shared/batch-settlement/abi";
 import { getBatchSettlementAddress } from "../../shared/batch-settlement/constants";
 import { computeChannelId } from "../../shared/batch-settlement/utils";
 import { encodeFunctionData } from "../../shared/batch-settlement/encoding";
-import { signClaimBatch, signRefund } from "../../shared/batch-settlement/authorizerSigner";
 import { buildVoucherClaimArgs, hasInvalidClaimVoucherSignature } from "./claim";
 import { waitAndReturnSettleResponse } from "../../shared/settleReceipt";
 import { readChannelState, toContractChannelConfig } from "./utils";
@@ -104,10 +98,8 @@ function buildRefundExtra(
  * preceding `claimWithSignature` atomically through the contract's `multicall`.
  *
  * @param signer - Facilitator signer used to submit the onchain transaction.
- * @param payload - Refund payload with optional signatures, amount, and nonce.
+ * @param payload - Refund payload with receiver authorizations, amount, and nonce.
  * @param requirements - Payment requirements for network identification.
- * @param authorizerSigner - Dedicated key for producing TIP-712 signatures.
- *   When omitted, the payload must already carry the required authorizer signatures.
  * @param pending - Original-transaction tracking for this attempt.
  * @returns A {@link SettleResponse} with the transaction hash on success.
  */
@@ -115,7 +107,6 @@ export async function executeRefundWithSignature(
   signer: FacilitatorTronSigner,
   payload: BatchSettlementEnrichedRefundPayload,
   requirements: PaymentRequirements,
-  authorizerSigner: TronAuthorizerSigner | undefined,
   pending?: TronPendingSettlementContext,
 ): Promise<SettleResponse> {
   const network = requirements.network;
@@ -140,6 +131,16 @@ export async function executeRefundWithSignature(
         pending,
       );
     }
+    const { refundAuthorizerSignature, claimAuthorizerSignature } = payload;
+    // A payer voucher does not authorize the facilitator to act for the receiver.
+    if (!refundAuthorizerSignature || (payload.claims.length > 0 && !claimAuthorizerSignature)) {
+      return {
+        success: false,
+        errorReason: Errors.ErrRefundAuthorizationRequired,
+        transaction: "",
+        network,
+      };
+    }
     if (hasInvalidClaimVoucherSignature(payload.claims)) {
       return {
         success: false,
@@ -161,69 +162,19 @@ export async function executeRefundWithSignature(
       };
     }
 
-    const hasClientSig = payload.refundAuthorizerSignature !== undefined;
-    const authorizerMismatch = authorizerSigner
-      ? normalizeAddressForSigning(payload.channelConfig.receiverAuthorizer) !==
-        normalizeAddressForSigning(authorizerSigner.address)
-      : false;
-
-    if (!hasClientSig && !authorizerSigner) {
-      return {
-        success: false,
-        errorReason: Errors.ErrAuthorizerNotConfigured,
-        transaction: "",
-        network,
-      };
-    }
-
-    if (!hasClientSig && authorizerMismatch) {
-      return {
-        success: false,
-        errorReason: Errors.ErrAuthorizerAddressMismatch,
-        transaction: "",
-        network,
-      };
-    }
-
-    const refundSig =
-      payload.refundAuthorizerSignature ??
-      (authorizerSigner
-        ? await signRefund(
-            authorizerSigner,
-            channelId,
-            payload.amount,
-            payload.refundNonce,
-            network,
-          )
-        : undefined);
-
     const contractConfig = toContractChannelConfig(payload.channelConfig);
     const refundArgs = [
       contractConfig,
       BigInt(payload.amount),
       BigInt(payload.refundNonce),
-      refundSig,
+      refundAuthorizerSignature,
     ];
 
     let tx: string;
     if (payload.claims.length > 0) {
-      const claimSig =
-        payload.claimAuthorizerSignature ??
-        (authorizerSigner
-          ? await signClaimBatch(authorizerSigner, payload.claims, network)
-          : undefined);
-      if (!claimSig) {
-        return {
-          success: false,
-          errorReason: Errors.ErrAuthorizerNotConfigured,
-          transaction: "",
-          network,
-        };
-      }
-
       const claimCalldata = encodeFunctionData(abi, "claimWithSignature", [
         buildVoucherClaimArgs(payload.claims),
-        claimSig,
+        claimAuthorizerSignature,
       ]);
       const refundCalldata = encodeFunctionData(abi, "refundWithSignature", refundArgs);
 

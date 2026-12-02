@@ -1,12 +1,15 @@
 import { readTronContract } from "../../signer";
 import { decodePaymentResponseHeader } from "@x402/core/http";
-import type { PaymentRequirements, SettleResponse } from "@x402/core/types";
+import type { PaymentPayload, PaymentRequirements, SettleResponse } from "@x402/core/types";
 import type { ClientTronSigner } from "../../signer";
+import { tronNetworksEqual } from "../../network";
 import { normalizeAddressForSigning } from "../../utils";
+import { isUint256 } from "../../shared/validation";
 import { batchSettlementABI } from "../../shared/batch-settlement/abi";
 import {
   getBatchSettlementAddress,
   MIN_WITHDRAW_DELAY,
+  BATCH_SETTLEMENT_SCHEME,
 } from "../../shared/batch-settlement/constants";
 import { computeChannelId } from "../../shared/batch-settlement/utils";
 import type {
@@ -14,8 +17,14 @@ import type {
   BatchSettlementPaymentResponseExtra,
   ChannelConfig,
 } from "../types";
+import {
+  isBatchSettlementDepositPayload,
+  isBatchSettlementRefundPayload,
+  isBatchSettlementVoucherPayload,
+} from "../types";
 import { toBigInt } from "../facilitator/utils";
 import type { BatchSettlementClientContext, ClientChannelStorage } from "./storage";
+import { updateClientChannel } from "./storage";
 
 const abi = batchSettlementABI as unknown as readonly Record<string, unknown>[];
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -33,6 +42,8 @@ function readResponseChannelState(
 ): ResponseChannelState | undefined {
   const channelState = extra.channelState;
   if (typeof channelState !== "object" || channelState === null) return undefined;
+  const { channelId } = channelState as Partial<ResponseChannelState>;
+  if (typeof channelId !== "string" || !/^0x[0-9a-f]{64}$/i.test(channelId)) return undefined;
   return channelState as ResponseChannelState;
 }
 
@@ -86,27 +97,60 @@ export function buildChannelConfig(
  *
  * @param storage - Client channel storage.
  * @param settle - The parsed settle response.
+ * @param paymentPayload - The original payment sent to the resource server.
+ *   Without it the response cannot be reconciled.
  */
 export async function processSettleResponse(
   storage: ClientChannelStorage,
   settle: SettleResponse,
+  paymentPayload?: PaymentPayload,
 ): Promise<void> {
-  const extra = settle.extra ?? {};
-  const channelState = readResponseChannelState(extra);
+  if (
+    settle.success !== true ||
+    paymentPayload?.accepted?.scheme !== BATCH_SETTLEMENT_SCHEME ||
+    typeof paymentPayload.accepted.network !== "string" ||
+    typeof settle.network !== "string" ||
+    !tronNetworksEqual(settle.network, paymentPayload.accepted.network)
+  )
+    return;
+  const payload = paymentPayload.payload;
+  if (isBatchSettlementRefundPayload(payload)) {
+    await updateChannelAfterRefund(
+      storage,
+      payload.voucher.channelId.toLowerCase(),
+      settle.extra ?? {},
+    );
+    return;
+  }
+  if (!isBatchSettlementDepositPayload(payload) && !isBatchSettlementVoucherPayload(payload))
+    return;
+  const { voucher } = payload;
+  const channelState = readResponseChannelState(settle.extra ?? {});
   if (!channelState) return;
 
-  const key = channelState.channelId.toLowerCase();
-  const prev = await storage.get(key);
-  const next: BatchSettlementClientContext = { ...(prev ?? {}) };
+  const key = voucher.channelId.toLowerCase();
+  if (channelState.channelId.toLowerCase() !== key) return;
+  const { chargedCumulativeAmount, balance, totalClaimed } = channelState;
+  await updateClientChannel(storage, key, current => {
+    if (!current || !isUint256(current.authorizedCumulativeAmount)) return current;
 
-  if (channelState.chargedCumulativeAmount !== undefined) {
-    next.chargedCumulativeAmount = String(channelState.chargedCumulativeAmount);
-  }
-  if (channelState.balance !== undefined) next.balance = String(channelState.balance);
-  if (channelState.totalClaimed !== undefined)
-    next.totalClaimed = String(channelState.totalClaimed);
-
-  await storage.set(key, next);
+    const next = { ...current };
+    if (chargedCumulativeAmount !== undefined) {
+      const previousCharged = current.chargedCumulativeAmount ?? "0";
+      if (
+        !isUint256(chargedCumulativeAmount) ||
+        !isUint256(previousCharged) ||
+        BigInt(chargedCumulativeAmount) > BigInt(voucher.maxClaimableAmount) ||
+        BigInt(chargedCumulativeAmount) > BigInt(current.authorizedCumulativeAmount) ||
+        BigInt(chargedCumulativeAmount) < BigInt(previousCharged)
+      )
+        return current;
+      next.chargedCumulativeAmount = BigInt(chargedCumulativeAmount).toString();
+    }
+    if (isUint256(balance)) next.balance = BigInt(balance).toString();
+    if (isUint256(totalClaimed)) next.totalClaimed = BigInt(totalClaimed).toString();
+    return next;
+  });
 }
 
 /**
@@ -122,27 +166,21 @@ export async function updateChannelAfterRefund(
   settleExtra: Record<string, unknown>,
 ): Promise<void> {
   const channelState = readResponseChannelState(settleExtra);
-  if (!channelState) {
-    await storage.delete(channelKey);
+  if (
+    !channelState ||
+    channelState.channelId.toLowerCase() !== channelKey ||
+    !isUint256(channelState.balance)
+  )
     return;
-  }
 
-  const balanceAfter =
-    channelState.balance !== undefined ? BigInt(String(channelState.balance)) : undefined;
-  if (balanceAfter === undefined || balanceAfter <= 0n) {
-    await storage.delete(channelKey);
-    return;
-  }
-
-  const prev = await storage.get(channelKey);
-  const next: BatchSettlementClientContext = { ...(prev ?? {}) };
-  next.balance = balanceAfter.toString();
-  if (channelState.chargedCumulativeAmount !== undefined) {
-    next.chargedCumulativeAmount = String(channelState.chargedCumulativeAmount);
-  }
-  if (channelState.totalClaimed !== undefined)
-    next.totalClaimed = String(channelState.totalClaimed);
-  await storage.set(channelKey, next);
+  const balanceAfter = BigInt(channelState.balance);
+  await updateClientChannel(storage, channelKey, current => {
+    if (!current || balanceAfter === 0n) return undefined;
+    const next = { ...current, balance: balanceAfter.toString() };
+    if (isUint256(channelState.totalClaimed))
+      next.totalClaimed = BigInt(channelState.totalClaimed).toString();
+    return next;
+  });
 }
 
 /**
@@ -150,15 +188,85 @@ export async function updateChannelAfterRefund(
  *
  * @param storage - Client channel storage.
  * @param getHeader - Function to retrieve a response header by name.
+ * @param paymentPayload - The original payment required to reconcile the response.
  */
 export async function processPaymentResponse(
   storage: ClientChannelStorage,
   getHeader: (name: string) => string | null | undefined,
+  paymentPayload?: PaymentPayload,
 ): Promise<void> {
+  if (!paymentPayload) return;
   const raw = getHeader("PAYMENT-RESPONSE");
   if (!raw) return;
   const settle = decodePaymentResponseHeader(raw);
-  await processSettleResponse(storage, settle);
+  await processSettleResponse(storage, settle, paymentPayload);
+}
+
+/**
+ * Re-reads legacy records whose cumulative value lacks a local authorization bound.
+ *
+ * @param deps - Client signer and storage.
+ * @param requirements - Payment requirements for the channel.
+ * @param channelId - Locally computed channel identifier.
+ * @returns Bounded channel state for signing a new voucher.
+ */
+export async function getAuthorizedChannel(
+  deps: BatchSettlementClientDeps,
+  requirements: PaymentRequirements,
+  channelId: `0x${string}`,
+): Promise<BatchSettlementClientContext> {
+  const key = channelId.toLowerCase();
+  const stored = await deps.storage.get(key);
+  if (isAuthorizedChannel(stored)) return stored;
+
+  const recovered = await readChannelContext(deps.signer, channelId, requirements.network);
+  const latest = await updateClientChannel(deps.storage, key, current =>
+    isAuthorizedChannel(current) ? current : recovered,
+  );
+  return latest ?? recovered;
+}
+
+/**
+ * Checks whether a cached channel has a usable local authorization bound.
+ *
+ * @param stored - Cached channel state, if present.
+ * @returns Whether the charged amount fits the recorded authorization.
+ */
+function isAuthorizedChannel(
+  stored: BatchSettlementClientContext | undefined,
+): stored is BatchSettlementClientContext {
+  const charged = stored?.chargedCumulativeAmount ?? "0";
+  return (
+    stored !== undefined &&
+    isUint256(stored.authorizedCumulativeAmount) &&
+    isUint256(charged) &&
+    BigInt(charged) <= BigInt(stored.authorizedCumulativeAmount)
+  );
+}
+
+/**
+ * Persists a recovered snapshot while retaining the highest local authorization.
+ *
+ * @param storage - Client channel storage.
+ * @param key - Lowercased channel ID.
+ * @param recovered - State verified by the recovery path.
+ * @returns The reconciled stored channel.
+ */
+export async function saveRecoveredChannel(
+  storage: ClientChannelStorage,
+  key: string,
+  recovered: BatchSettlementClientContext,
+): Promise<BatchSettlementClientContext> {
+  const latest = await updateClientChannel(storage, key, current => {
+    const authorized = current?.authorizedCumulativeAmount;
+    if (
+      isUint256(authorized) &&
+      BigInt(authorized) > BigInt(recovered.authorizedCumulativeAmount ?? "0")
+    )
+      return { ...recovered, authorizedCumulativeAmount: authorized };
+    return recovered;
+  });
+  return latest ?? recovered;
 }
 
 /**
@@ -174,20 +282,34 @@ export async function recoverChannel(
 ): Promise<BatchSettlementClientContext> {
   const config = buildChannelConfig(deps, paymentRequirements);
   const channelId = computeChannelId(config, paymentRequirements.network);
-  const [chBalance, chTotalClaimed] = await readChannelBalanceAndTotalClaimed(
-    deps.signer,
-    channelId,
-    paymentRequirements.network,
-  );
+  const ctx = await readChannelContext(deps.signer, channelId, paymentRequirements.network);
+  return saveRecoveredChannel(deps.storage, channelId.toLowerCase(), ctx);
+}
 
-  const ctx: BatchSettlementClientContext = {
+/**
+ * Builds client channel state from the confirmed onchain balance and claim total.
+ *
+ * @param signer - Client signer with contract read access.
+ * @param channelId - ID of the channel to read.
+ * @param network - Network where the channel is deployed.
+ * @returns The confirmed channel snapshot.
+ */
+async function readChannelContext(
+  signer: ClientTronSigner,
+  channelId: `0x${string}`,
+  network: string,
+): Promise<BatchSettlementClientContext> {
+  const [chBalance, chTotalClaimed] = await readChannelBalanceAndTotalClaimed(
+    signer,
+    channelId,
+    network,
+  );
+  return {
     chargedCumulativeAmount: chTotalClaimed.toString(),
+    authorizedCumulativeAmount: chTotalClaimed.toString(),
     balance: chBalance.toString(),
     totalClaimed: chTotalClaimed.toString(),
   };
-
-  await deps.storage.set(channelId.toLowerCase(), ctx);
-  return ctx;
 }
 
 /**

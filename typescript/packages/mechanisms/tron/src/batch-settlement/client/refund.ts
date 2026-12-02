@@ -13,7 +13,11 @@ import type {
   BatchSettlementPaymentRequirementsExtra,
   BatchSettlementRefundPayload,
 } from "../types";
-import { type BatchSettlementClientDeps, buildChannelConfig, recoverChannel } from "./channel";
+import {
+  type BatchSettlementClientDeps,
+  buildChannelConfig,
+  getAuthorizedChannel,
+} from "./channel";
 import { createBatchSettlementClientHooks } from "./hooks";
 import { signVoucher } from "./voucher";
 
@@ -185,15 +189,7 @@ async function buildRefundPaymentPayload(
 ): Promise<PaymentPayload> {
   const config = buildChannelConfig(ctx, requirements);
   const channelId = computeChannelId(config, requirements.network);
-  const key = channelId.toLowerCase();
-
-  let channel = await ctx.storage.get(key);
-  if (channel === undefined) {
-    channel = await recoverChannel(ctx, requirements);
-  }
-  if (channel === undefined) {
-    throw new Error("Refund requires an existing channel record; deposit first");
-  }
+  const channel = await getAuthorizedChannel(ctx, requirements, channelId);
 
   const charged = channel.chargedCumulativeAmount ?? "0";
   if (channel.balance !== undefined && BigInt(channel.balance) <= BigInt(charged)) {

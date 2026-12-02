@@ -41,6 +41,8 @@ export const ErrDepositSimulationFailed = "invalid_batch_settlement_tron_deposit
 export const ErrClaimSimulationFailed = "invalid_batch_settlement_tron_claim_simulation_failed";
 export const ErrSettleSimulationFailed = "invalid_batch_settlement_tron_settle_simulation_failed";
 export const ErrNothingToSettle = "invalid_batch_settlement_tron_nothing_to_settle";
+export const ErrRefundAuthorizationRequired =
+  "invalid_batch_settlement_tron_refund_authorization_required";
 export const ErrRefundPayload = "invalid_batch_settlement_tron_refund_payload";
 export const ErrRefundSimulationFailed = "invalid_batch_settlement_tron_refund_simulation_failed";
 export const ErrRpcReadFailed = "invalid_batch_settlement_tron_rpc_read_failed";

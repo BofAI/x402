@@ -99,8 +99,11 @@ Subsequent requests use `type: "voucher"` with the same `channelConfig` and a vo
 `Voucher(bytes32 channelId,uint128 maxClaimableAmount)`.
 
 The server MAY accept a `type: "refund"` payload carrying the latest voucher and an optional amount.
-It enriches that request with current claim data and authorizer signatures before facilitator
-settlement.
+It enriches that request with current claim data and the receiver-authorizer signatures before
+facilitator settlement. The facilitator MUST require an explicit refund signature and, if claims
+are included, an explicit claim signature. Integrations that previously relied on facilitator-side
+refund signing must obtain these signatures through the receiver's authorized signing service.
+The facilitator's configured authorizer can still handle regular claims.
 
 ## Verification
 
@@ -134,6 +137,9 @@ corrective `channelState`/`voucherState` when the client must resynchronize.
 
 Successful deposit settlement returns the deposited amount and channel state. Voucher request
 responses carry `chargedAmount`, channel state, and the latest signed voucher in `SettleResponse.extra`.
+The client MUST bind payment responses to the channel and reject a cumulative amount above the
+locally issued voucher ceiling. A persisted channel without a trusted cumulative bound is
+resynchronized from chain state or a verified voucher before the client signs again.
 
 For every broadcast action (`deposit`, `claim`, `settle`, or `refund`), the facilitator waits for a
 receipt using a configurable confirmation budget (90 seconds by default). If the budget expires,
