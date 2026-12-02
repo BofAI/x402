@@ -41,8 +41,8 @@ export async function registerTron(facilitator: x402Facilitator): Promise<boolea
   }
 
   // One agent-wallet plays both facilitator roles: submitter (builds/signs/
-  // broadcasts the on-chain txs) and receiver-authorizer (signs ClaimBatch/Refund
-  // TIP-712 digests). In production these may be separate keys.
+  // broadcasts the on-chain txs) and receiver-authorizer for delegated claims.
+  // Cooperative refunds must already carry receiver-authorizer signatures.
   const signer = await createFacilitatorTronSigner(wallet, {
     network: TRON_NETWORK,
     apiKey: process.env.TRON_GRID_API_KEY,

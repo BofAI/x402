@@ -49,17 +49,8 @@ export function registerTron(
   manager.start({
     claimIntervalSecs: 60,
     settleIntervalSecs: 120,
-    refundIntervalSecs: 180,
-    maxClaimsPerBatch: 100,
-    selectRefundChannels: (channels, context) =>
-      channels.filter(channel => {
-        if (BigInt(channel.balance) === 0n) return false;
-        if (channel.pendingRequest && channel.pendingRequest.expiresAt > context.now) return false;
-        return context.now - channel.lastRequestTimestamp >= 180_000;
-      }),
     onClaim: r => console.log(`[tron] claimed ${r.vouchers} vouchers (tx ${r.transaction})`),
     onSettle: r => console.log(`[tron] settled to ${payTo} (tx ${r.transaction})`),
-    onRefund: r => console.log(`[tron] refunded channel ${r.channel} (tx ${r.transaction})`),
     onError: e => console.error("[tron] settlement error:", e),
   });
   console.info(`[tron] server registered ${TRON_NETWORK} batch-settlement (payTo ${payTo})`);

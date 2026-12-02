@@ -1,6 +1,6 @@
 # TRON batch-settlement server
 
-Protects GET /weather on port 4041 and runs the TRON channel manager. It claims vouchers, settles payments, reclaims idle channel balances, and flushes on SIGINT.
+Protects GET /weather on port 4041 and runs the TRON channel manager. It claims vouchers, settles payments, and flushes on SIGINT. The example runs without a receiver signing key. To enable cooperative or automatic refunds, configure the scheme with a receiver-controlled `receiverAuthorizerSigner` before enabling the refund timer. Existing channels require signatures from the authorizer already bound to those channels.
 
 From `examples/typescript`:
 

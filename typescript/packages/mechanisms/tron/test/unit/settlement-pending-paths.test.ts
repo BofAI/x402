@@ -220,7 +220,6 @@ describe("TRON settlement paths preserve pending txids", () => {
         refundAuthorizerSignature: `0x${"99".repeat(65)}`,
       },
       requirements,
-      undefined,
     );
 
     expect(result).toMatchObject({

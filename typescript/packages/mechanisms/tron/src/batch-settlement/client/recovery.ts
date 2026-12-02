@@ -14,6 +14,8 @@ import {
   type BatchSettlementClientDeps,
   buildChannelConfig,
   readChannelBalanceAndTotalClaimed,
+  recoverChannel,
+  saveRecoveredChannel,
 } from "./channel";
 import type { BatchSettlementClientContext } from "./storage";
 
@@ -108,13 +110,14 @@ export async function recoverFromSignature(
 
   const ctx: BatchSettlementClientContext = {
     chargedCumulativeAmount: charged.toString(),
+    authorizedCumulativeAmount: signed.toString(),
     signedMaxClaimable: signed.toString(),
     signature: sig,
     balance: chBalance.toString(),
     totalClaimed: chTotalClaimed.toString(),
   };
 
-  await deps.storage.set(channelId.toLowerCase(), ctx);
+  await saveRecoveredChannel(deps.storage, channelId.toLowerCase(), ctx);
   return true;
 }
 
@@ -130,21 +133,6 @@ export async function recoverFromOnChainState(
   deps: BatchSettlementClientDeps,
   accept: PaymentRequirements,
 ): Promise<boolean> {
-  const config = buildChannelConfig(deps, accept);
-  const channelId = computeChannelId(config, accept.network);
-
-  const [chBalance, chTotalClaimed] = await readChannelBalanceAndTotalClaimed(
-    deps.signer,
-    channelId,
-    accept.network,
-  );
-
-  const ctx: BatchSettlementClientContext = {
-    chargedCumulativeAmount: chTotalClaimed.toString(),
-    balance: chBalance.toString(),
-    totalClaimed: chTotalClaimed.toString(),
-  };
-
-  await deps.storage.set(channelId.toLowerCase(), ctx);
+  await recoverChannel(deps, accept);
   return true;
 }
