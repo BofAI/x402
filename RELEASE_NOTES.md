@@ -1,6 +1,6 @@
 # v2.1.6 — TRON batch settlement authorization
 
-- Validate TRON batch settlement responses against the original network, channel, and voucher ceiling. Serialize channel updates and recover older cached channel state before signing.
+- Validate TRON batch settlement responses against the original network, channel, and voucher ceiling. Serialize channel updates and recover older cached channel state before signing. Manual response helpers require the original payment payload to update local state.
 - Require receiver-authorizer signatures for cooperative refunds and any bundled claims. Resource servers that relied on facilitator-side refund signing must configure the authorizer already bound to the channel.
 - Upgrade both TRON packages together to `2.1.6` with official `@x402/core@2.32.0`. See [#131](https://github.com/BofAI/x402/pull/131).
 
