@@ -4,7 +4,7 @@ Use this guide to migrate application imports, wallet integrations, and resource
 
 ## Installation and compatibility
 
-The commands below target the 2.1.5 release.
+The commands below target the 2.1.6 release.
 
 Upgrade both TRON packages together and set the exact peer dependency to `@x402/core@2.32.0`. Public Core schemas now use Zod 4;
 use `error.issues` instead of the removed Zod 3 `error.errors` alias.
@@ -13,9 +13,9 @@ Use Node.js 24.22.1 or later in the 24.x line, or Node.js 26.12.1 or later. CI w
 
 ```sh
 # Install the matching mechanism and optional extension versions
-npm install @x402/core@2.32.0 @bankofai/x402-tron@2.1.5
+npm install @x402/core@2.32.0 @bankofai/x402-tron@2.1.6
 # Required only for resource sponsorship
-npm install @bankofai/x402-tron-extensions@2.1.5
+npm install @bankofai/x402-tron-extensions@2.1.6
 # Select official HTTP / MCP integrations for the application role
 npm install @x402/fetch@2.32.0 @x402/express@2.32.0
 ```
